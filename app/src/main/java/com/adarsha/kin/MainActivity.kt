@@ -89,8 +89,9 @@ class MainActivity : Activity() {
     w.settings.displayZoomControls = false
     w.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = r.url.scheme !in listOf("http", "https")
+      override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) = kinPage(r.url)
       override fun onPageFinished(v: WebView, u: String) {
-        if (v === web) address.setText(u)
+        if (v === web) address.setText(pretty(u))
         save("history", u)
       }
     }
@@ -110,26 +111,61 @@ class MainActivity : Activity() {
     }
     tabs.add(w)
     show(tabs.size - 1)
-    w.loadUrl(url ?: "https://duckduckgo.com")
+    w.loadUrl(url ?: "https://home.kin.invalid/")
   }
 
   private fun show(i: Int) {
     current = i
     holder.removeAllViews()
     holder.addView(web)
-    address.setText(web.url ?: "")
+    address.setText(pretty(web.url ?: ""))
     tabButton.text = tabs.size.toString()
   }
 
   private fun go(input: String) {
     val s = input.trim()
     if (s.isEmpty()) return
+    val kin = Regex("^([a-z0-9-]+)['\u2019]kin(/.*)?$").find(s.lowercase())
     web.loadUrl(when {
+      kin != null -> "https://${kin.groupValues[1]}.kin.invalid${kin.groupValues[2].ifEmpty { "/" }}"
       s.startsWith("http://") || s.startsWith("https://") -> s
       '.' in s && ' ' !in s -> "https://$s"
       else -> "https://duckduckgo.com/?q=" + Uri.encode(s)
     })
   }
+
+  private fun pretty(url: String): String {
+    val u = Uri.parse(url)
+    val host = u.host ?: return url
+    if (!host.endsWith(".kin.invalid")) return url
+    return host.removeSuffix(".kin.invalid") + "'kin" + (u.path ?: "").trimEnd('/')
+  }
+
+  // Runs off the main thread. Every name'kin gets its own origin, so sites can't read each other's storage.
+  private fun kinPage(url: Uri): WebResourceResponse? {
+    val host = url.host ?: return null
+    if (!host.endsWith(".kin.invalid")) return null
+    val name = host.removeSuffix(".kin.invalid")
+    val html = if (name == "home") HOME else try {
+      if (!name.matches(Regex("[a-z0-9-]+"))) error("bad name")
+      val c = java.net.URL("$API/rest/v1/sites?select=html&name=eq.$name").openConnection() as java.net.HttpURLConnection
+      c.connectTimeout = 10000
+      c.readTimeout = 10000
+      c.setRequestProperty("apikey", KEY)
+      val rows = org.json.JSONArray(c.inputStream.bufferedReader().use { it.readText() })
+      if (rows.length() == 0) page("No site here yet", "Nobody has published this name.") else rows.getJSONObject(0).getString("html")
+    } catch (e: Exception) {
+      page("Can't reach this site", "Check your connection and reload.")
+    }
+    return WebResourceResponse("text/html", "utf-8", html.byteInputStream())
+  }
+
+  private fun page(title: String, text: String) =
+    "<meta name=viewport content='width=device-width'><body style='font:16px sans-serif;background:#12151c;color:#e6e9f0;padding:32px'><h1>$title</h1><p>$text</p>"
+
+  private val HOME get() = page("home'kin", "Welcome to the Kin internet. Type a name like pizza'kin above.")
+  private val API = "https://myrprofrtvcajuwkkivn.supabase.co"
+  private val KEY = "sb_publishable_ERiI9-Q6kBuYdBmRjh-Pog_tu6URUZr"
 
   private fun list(title: String, items: List<String>, pick: (Int) -> Unit): AlertDialog.Builder {
     val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
@@ -161,7 +197,7 @@ class MainActivity : Activity() {
 
   private fun showSaved(title: String, key: String) {
     val items = saved(key)
-    list(title, items) { web.loadUrl(items[it]) }
+    list(title, items.map { pretty(it) }) { web.loadUrl(items[it]) }
       .setNegativeButton("Clear") { _, _ -> prefs.edit().remove(key).apply() }
       .show()
   }
