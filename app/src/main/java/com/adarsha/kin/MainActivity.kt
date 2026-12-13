@@ -1,0 +1,191 @@
+package com.adarsha.kin
+
+import android.app.*
+import android.content.*
+import android.graphics.Typeface
+import android.media.SoundPool
+import android.net.Uri
+import android.os.*
+import android.text.TextUtils
+import android.view.*
+import android.view.inputmethod.*
+import android.webkit.*
+import android.widget.*
+
+class MainActivity : Activity() {
+  private val tabs = mutableListOf<WebView>()
+  private var current = 0
+  private lateinit var holder: FrameLayout
+  private lateinit var address: EditText
+  private lateinit var tabButton: Button
+  private val sounds = SoundPool.Builder().setMaxStreams(2).build()
+  private var tap = 0
+  private var close = 0
+  private var done = 0
+  private val prefs by lazy { getSharedPreferences("kin", MODE_PRIVATE) }
+  private val web get() = tabs[current]
+
+  private val receiver = object : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) { play(done); toast("Download finished") }
+  }
+
+  override fun onCreate(state: Bundle?) {
+    super.onCreate(state)
+    tap = sounds.load(this, R.raw.tap, 1)
+    close = sounds.load(this, R.raw.close, 1)
+    done = sounds.load(this, R.raw.done, 1)
+    address = EditText(this).apply {
+      hint = "Search or type address"
+      setSingleLine()
+      textSize = 16f
+      typeface = font()
+      fontFeatureSettings = "'zero'"
+      imeOptions = EditorInfo.IME_ACTION_GO
+      setSelectAllOnFocus(true)
+      setOnEditorActionListener { v, _, _ ->
+        go(text.toString())
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
+        v.clearFocus()
+        true
+      }
+    }
+    holder = FrameLayout(this)
+    val bar = LinearLayout(this)
+    fun button(label: String, name: String, action: () -> Unit) = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+      text = label
+      contentDescription = name
+      textSize = 20f
+      maxLines = 1
+      setOnClickListener { play(tap); action() }
+      bar.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+    button("\u2190", "Back") { if (web.canGoBack()) web.goBack() }
+    button("\u2192", "Forward") { if (web.canGoForward()) web.goForward() }
+    button("\u21bb", "Reload") { web.reload() }
+    tabButton = button("1", "Tabs") { showTabs() }
+    button("\u22ee", "Menu") { showMenu() }
+    setContentView(LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      fitsSystemWindows = true
+      addView(address, -1, -2)
+      addView(holder, LinearLayout.LayoutParams(-1, 0, 1f))
+      addView(bar, -1, -2)
+    })
+    newTab(intent?.dataString)
+    registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), RECEIVER_EXPORTED_FLAG)
+  }
+
+  private fun font(): Typeface = if (Build.VERSION.SDK_INT >= 29) resources.getFont(R.font.inter) else Typeface.DEFAULT
+  private fun play(id: Int) { sounds.play(id, 0.4f, 0.4f, 1, 0, 1f) }
+  private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+  private fun newTab(url: String? = null) {
+    val w = WebView(this)
+    w.settings.javaScriptEnabled = true
+    w.settings.domStorageEnabled = true
+    w.settings.allowFileAccess = false
+    w.settings.allowContentAccess = false
+    w.settings.builtInZoomControls = true
+    w.settings.displayZoomControls = false
+    w.webViewClient = object : WebViewClient() {
+      override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = r.url.scheme !in listOf("http", "https")
+      override fun onPageFinished(v: WebView, u: String) {
+        if (v === web) address.setText(u)
+        save("history", u)
+      }
+    }
+    w.setDownloadListener { u, agent, disposition, type, _ ->
+      if (u.startsWith("http")) {
+        val name = URLUtil.guessFileName(u, disposition, type)
+        val request = DownloadManager.Request(Uri.parse(u))
+          .addRequestHeader("User-Agent", agent)
+          .setTitle(name)
+          .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+          .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+        CookieManager.getInstance().getCookie(u)?.let { request.addRequestHeader("Cookie", it) }
+        AlertDialog.Builder(this).setTitle("Download file?").setMessage(name)
+          .setPositiveButton("Download") { _, _ -> getSystemService(DownloadManager::class.java).enqueue(request) }
+          .setNegativeButton("Cancel", null).show()
+      } else toast("This download type isn't supported")
+    }
+    tabs.add(w)
+    show(tabs.size - 1)
+    w.loadUrl(url ?: "https://duckduckgo.com")
+  }
+
+  private fun show(i: Int) {
+    current = i
+    holder.removeAllViews()
+    holder.addView(web)
+    address.setText(web.url ?: "")
+    tabButton.text = tabs.size.toString()
+  }
+
+  private fun go(input: String) {
+    val s = input.trim()
+    if (s.isEmpty()) return
+    web.loadUrl(when {
+      s.startsWith("http://") || s.startsWith("https://") -> s
+      '.' in s && ' ' !in s -> "https://$s"
+      else -> "https://duckduckgo.com/?q=" + Uri.encode(s)
+    })
+  }
+
+  private fun list(title: String, items: List<String>, pick: (Int) -> Unit): AlertDialog.Builder {
+    val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
+      override fun getView(p: Int, v: View?, g: ViewGroup) = (super.getView(p, v, g) as TextView).apply {
+        setSingleLine()
+        ellipsize = TextUtils.TruncateAt.MIDDLE
+        textSize = 16f
+      }
+    }
+    return AlertDialog.Builder(this).setTitle(title).setAdapter(adapter) { _, i -> pick(i) }
+  }
+
+  private fun showTabs() {
+    list("Tabs", tabs.map { it.title?.ifEmpty { null } ?: "New tab" }) { show(it) }
+      .setPositiveButton("New tab") { _, _ -> newTab() }
+      .setNegativeButton("Close this tab") { _, _ ->
+        play(close)
+        holder.removeAllViews()
+        tabs.removeAt(current).destroy()
+        if (tabs.isEmpty()) newTab() else show(minOf(current, tabs.size - 1))
+      }.show()
+  }
+
+  private fun saved(key: String) = prefs.getString(key, "")!!.split("\n").filter { it.isNotEmpty() }
+  private fun save(key: String, url: String) {
+    val all = (listOf(url) + saved(key).filter { it != url }).take(200)
+    prefs.edit().putString(key, all.joinToString("\n")).apply()
+  }
+
+  private fun showSaved(title: String, key: String) {
+    val items = saved(key)
+    list(title, items) { web.loadUrl(items[it]) }
+      .setNegativeButton("Clear") { _, _ -> prefs.edit().remove(key).apply() }
+      .show()
+  }
+
+  private fun showMenu() {
+    list("Kin", listOf("Add bookmark", "Bookmarks", "History")) {
+      when (it) {
+        0 -> web.url?.let { u -> save("bookmarks", u); toast("Bookmarked") }
+        1 -> showSaved("Bookmarks", "bookmarks")
+        else -> showSaved("History", "history")
+      }
+    }.show()
+  }
+
+  @Deprecated("Deprecated in Java")
+  override fun onBackPressed() { if (web.canGoBack()) web.goBack() else super.onBackPressed() }
+
+  override fun onDestroy() {
+    unregisterReceiver(receiver)
+    sounds.release()
+    holder.removeAllViews()
+    tabs.forEach { it.destroy() }
+    super.onDestroy()
+  }
+
+  private val RECEIVER_EXPORTED_FLAG get() = if (Build.VERSION.SDK_INT >= 33) Context.RECEIVER_EXPORTED else 0
+}
