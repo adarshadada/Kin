@@ -146,7 +146,7 @@ class MainActivity : Activity() {
     val host = url.host ?: return null
     if (!host.endsWith(".kin.invalid")) return null
     val name = host.removeSuffix(".kin.invalid")
-    val html = if (name == "home") HOME else try {
+    val html = if (name == "home") HOME else if (name == "kin") searchPage(url.getQueryParameter("q")?.trim() ?: "") else try {
       if (!name.matches(Regex("[a-z0-9-]+"))) error("bad name")
       val c = java.net.URL("$API/rest/v1/sites?select=html&name=eq.$name").openConnection() as java.net.HttpURLConnection
       c.connectTimeout = 10000
@@ -163,7 +163,31 @@ class MainActivity : Activity() {
   private fun page(title: String, text: String) =
     "<meta name=viewport content='width=device-width'><body style='font:16px sans-serif;background:#12151c;color:#e6e9f0;padding:32px'><h1>$title</h1><p>$text</p>"
 
-  private val HOME get() = page("home'kin", "Welcome to the Kin internet. Type a name like pizza'kin above.")
+  private fun searchPage(q: String): String {
+    val form = "<style>a{color:#8ea2ff}input,button{font:16px sans-serif;padding:12px;border-radius:8px;border:1px solid #3a4152;background:#1b1f29;color:#e6e9f0}button{white-space:nowrap}</style>" +
+      "<form action='https://kin.kin.invalid/'><input name=q value=\"${TextUtils.htmlEncode(q)}\" placeholder='Search the Kin internet'> <button>Search</button></form>"
+    if (q.isEmpty()) return page("Kin Search", form)
+    val results = try {
+      val c = java.net.URL("$API/rest/v1/rpc/search_sites").openConnection() as java.net.HttpURLConnection
+      c.connectTimeout = 10000
+      c.readTimeout = 10000
+      c.doOutput = true
+      c.setRequestProperty("apikey", KEY)
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(org.json.JSONObject().put("q", q).toString().toByteArray()) }
+      val rows = org.json.JSONArray(c.inputStream.bufferedReader().use { it.readText() })
+      (0 until rows.length()).joinToString("") {
+        val row = rows.getJSONObject(it)
+        val name = row.getString("name")
+        "<p><a href='https://$name.kin.invalid/'>$name'kin</a><br>${TextUtils.htmlEncode(row.getString("snippet"))}</p>"
+      }.ifEmpty { "<p>No Kin sites match.</p>" }
+    } catch (e: Exception) {
+      "<p>Search is unreachable. Check your connection.</p>"
+    }
+    return page("Kin Search", form + results)
+  }
+
+  private val HOME get() = page("home'kin", "Welcome to the Kin internet. Type a name like pizza'kin above, or <a style='color:#8ea2ff' href='https://kin.kin.invalid/'>search with Kin</a>.")
   private val API = "https://myrprofrtvcajuwkkivn.supabase.co"
   private val KEY = "sb_publishable_ERiI9-Q6kBuYdBmRjh-Pog_tu6URUZr"
 
